@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Smart Tab Manager",
+  "version": "1.0.0",
+  "description": "Auto-groups tabs by domain, detects duplicates, and blocks distractions with a built-in focus timer.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "notifications",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "src/background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_icon": {
+      "16":  "public/icons/icon16.png",
+      "48":  "public/icons/icon48.png",
+      "128": "public/icons/icon128.png"
+    },
+    "default_title": "Smart Tab Manager"
+  },
+  "options_page": "src/options/options.html",
+  "declarative_net_request": {
+    "rule_resources": [{
+      "id": "blocklist",
+      "enabled": true,
+      "path": "src/blocked/rules.json"
+    }]
+  },
+  "web_accessible_resources": [{
+    "resources": ["src/blocked/blocked.html"],
+    "matches": ["<all_urls>"]
+  }],
+  "icons": {
+    "16":  "public/icons/icon16.png",
+    "48":  "public/icons/icon48.png",
+    "128": "public/icons/icon128.png"
+  }
+}
