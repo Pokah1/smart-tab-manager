@@ -10,7 +10,8 @@
     "alarms",
     "notifications",
     "declarativeNetRequest",
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequestWithHostAccess",
+    "webNavigation"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {
@@ -35,7 +36,7 @@
     }]
   },
   "web_accessible_resources": [{
-    "resources": ["src/blocked/blocked.html"],
+    "resources": ["blocked.html"],
     "matches": ["<all_urls>"]
   }],
   "icons": {

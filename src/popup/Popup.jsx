@@ -4,113 +4,117 @@ import GroupCard from './GroupCard.jsx';
 import TimerFooter from './TimerFooter.jsx';
 import './popup.css';
 
-function send(type, payload = {}) {
-  return chrome.runtime.sendMessage({ type, ...payload });
-}
+function send(type) { return chrome.runtime.sendMessage({ type }); }
 
 export default function Popup() {
-  const [groups, setGroups]     = useState([]);
+  const [groups,    setGroups]    = useState([]);
   const [dupeCount, setDupeCount] = useState(0);
-  const [search, setSearch]     = useState('');
-  const [loading, setLoading]   = useState(true);
-  const [timer, setTimer]       = useState(null);
+  const [search,    setSearch]    = useState('');
+  const [loading,   setLoading]   = useState(true);
+  const [timer,     setTimer]     = useState(null);
 
   const load = useCallback(async () => {
-    const tabs  = await chrome.tabs.query({ currentWindow: true });
-    const meta  = (await chrome.storage.local.get('groups'))['groups'] || {};
+    try {
+      // 1. Get all tabs in this window
+      const tabs = await chrome.tabs.query({ currentWindow: true });
 
-    // Build group list from live tabs
-    const domainMap = new Map();
-    for (const tab of tabs) {
-      const gId = tab.groupId > 0 ? tab.groupId : null;
-      if (!gId) continue;
-      if (!domainMap.has(gId)) domainMap.set(gId, []);
-      domainMap.get(gId).push(tab);
+      // 2. Map groupId → [tabs]
+      const byGroup = {};
+      for (const tab of tabs) {
+        const gid = tab.groupId;
+        if (!gid || gid === -1) continue;
+        if (!byGroup[gid]) byGroup[gid] = [];
+        byGroup[gid].push(tab);
+      }
+
+      // 3. Fetch Chrome group metadata for groups that have tabs
+      const ids = Object.keys(byGroup).map(Number);
+      let groupList = [];
+      if (ids.length > 0) {
+        const chromeGroups = await chrome.tabGroups.query({});
+        groupList = chromeGroups
+          .filter(g => byGroup[g.id] && byGroup[g.id].length > 0)
+          .map(g => ({
+            id:        g.id,
+            title:     g.title  || g.id.toString(),
+            color:     g.color  || 'grey',
+            collapsed: g.collapsed,
+            tabs:      byGroup[g.id],
+          }));
+      }
+
+      // 4. Dupe count
+      const urlCount = {};
+      for (const t of tabs) {
+        if (!t.url || t.url.startsWith('chrome://')) continue;
+        urlCount[t.url] = (urlCount[t.url] || 0) + 1;
+      }
+      const dupes = Object.values(urlCount).reduce((s, n) => s + Math.max(0, n - 1), 0);
+
+      setGroups(groupList);
+      setDupeCount(dupes);
+
+      // 5. Timer
+      const ts = (await chrome.storage.local.get('timer')).timer;
+      setTimer(ts?.active ? ts : null);
+    } catch (err) {
+      console.error('Popup load error:', err);
+    } finally {
+      setLoading(false);
     }
-
-    // Fetch group info from Chrome
-    const chromeGroups = await chrome.tabGroups.query({ windowId: chrome.windows.WINDOW_ID_CURRENT });
-    const groupList = chromeGroups.map(g => {
-      const gTabs   = domainMap.get(g.id) || [];
-      const domain  = Object.keys(meta).find(d => meta[d]?.groupId === g.id) || g.title;
-      return { id: g.id, title: g.title, color: g.color, collapsed: g.collapsed, domain, tabs: gTabs };
-    });
-
-    // Ungrouped tabs
-    const ungrouped = tabs.filter(t => t.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || t.groupId === -1);
-
-    // Dupe count
-    const urlCounts = new Map();
-    for (const t of tabs) {
-      if (!t.url || t.url.startsWith('chrome://')) continue;
-      urlCounts.set(t.url, (urlCounts.get(t.url) || 0) + 1);
-    }
-    const dupes = [...urlCounts.values()].reduce((sum, n) => sum + Math.max(0, n - 1), 0);
-
-    setGroups(groupList);
-    setDupeCount(dupes);
-    setLoading(false);
-
-    // Timer state
-    const ts = (await chrome.storage.local.get('timer'))['timer'];
-    setTimer(ts?.active ? ts : null);
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
   const filtered = search.trim()
-    ? groups.map(g => ({
-        ...g,
-        tabs: g.tabs.filter(t => t.title?.toLowerCase().includes(search.toLowerCase())),
-      })).filter(g => g.tabs.length)
+    ? groups
+        .map(g => ({ ...g, tabs: g.tabs.filter(t => t.title?.toLowerCase().includes(search.toLowerCase())) }))
+        .filter(g => g.tabs.length > 0)
     : groups;
 
   return (
-    <>
+    <div className="popup-root">
+      {/* Header */}
       <div className="header">
         <div className="header-title">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <rect x="2" y="3" width="7" height="6" rx="1.5"/>
-            <rect x="11" y="3" width="7" height="6" rx="1.5"/>
-            <rect x="2" y="11" width="7" height="6" rx="1.5"/>
-            <rect x="11" y="11" width="7" height="6" rx="1.5"/>
-          </svg>
-          Tab manager
+          <TabIcon />
+          Smart Tab Manager
         </div>
         <div className="header-actions">
-          <button className="icon-btn" title="Group all tabs" onClick={() => send('GROUP_ALL').then(load)}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <path d="M13.5 8A5.5 5.5 0 1 1 8 2.5" strokeLinecap="round"/>
-              <path d="M13.5 2.5v3h-3" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
+          <button
+            className="icon-btn"
+            title="Re-group all tabs now"
+            onClick={() => send('GROUP_ALL').then(load)}
+          >
+            <RefreshIcon />
           </button>
-          <button className="icon-btn" title="Settings" onClick={() => chrome.runtime.openOptionsPage()}>
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <circle cx="8" cy="8" r="2.5"/>
-              <path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3.1 3.1l1 1M11.9 11.9l1 1M3.1 12.9l1-1M11.9 4.1l1-1"/>
-            </svg>
+          <button
+            className="icon-btn"
+            title="Open settings"
+            onClick={() => chrome.runtime.openOptionsPage()}
+          >
+            <SettingsIcon />
           </button>
         </div>
       </div>
 
-      <div className="search-wrap">
+      {/* Search */}
+      <div className="search-bar">
         <input
           className="search-input"
           type="text"
-          placeholder="Search tabs…"
+          placeholder="Search tabs..."
           value={search}
           onChange={e => setSearch(e.target.value)}
         />
       </div>
 
+      {/* Dupe banner */}
       {dupeCount > 0 && (
         <div className="dupe-banner">
           <span className="dupe-text">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-              <rect x="1" y="4" width="10" height="11" rx="1.5"/>
-              <path d="M5 4V2.5A1.5 1.5 0 0 1 6.5 1h7A1.5 1.5 0 0 1 15 2.5v9A1.5 1.5 0 0 1 13.5 13H12"/>
-            </svg>
-            {dupeCount} duplicate {dupeCount === 1 ? 'tab' : 'tabs'} found
+            <CopyIcon />
+            {dupeCount} duplicate {dupeCount === 1 ? 'tab' : 'tabs'} open
           </span>
           <button className="dupe-btn" onClick={() => send('CLOSE_ALL_DUPES').then(load)}>
             Close all
@@ -118,19 +122,54 @@ export default function Popup() {
         </div>
       )}
 
-      <div className="groups">
-        {loading && <div className="empty">Loading tabs…</div>}
-        {!loading && filtered.length === 0 && (
-          <div className="empty">
-            {search ? 'No tabs match your search.' : 'No grouped tabs yet.\nClick refresh to group by domain.'}
+      {/* Groups */}
+      <div className="groups-list">
+        {loading && <div className="empty-state">Loading...</div>}
+
+        {!loading && filtered.length === 0 && !search && (
+          <div className="empty-state">
+            No grouped tabs yet.
+            <br />
+            <span className="empty-hint">Click the refresh button above to group tabs by domain.</span>
           </div>
         )}
-        {filtered.map(g => <GroupCard key={g.id} group={g} onRefresh={load} />)}
+
+        {!loading && filtered.length === 0 && search && (
+          <div className="empty-state">No tabs match &quot;{search}&quot;</div>
+        )}
+
+        {filtered.map(g => (
+          <GroupCard key={g.id} group={g} onRefresh={load} />
+        ))}
       </div>
 
+      {/* Footer timer */}
       <TimerFooter timer={timer} onRefresh={load} />
-    </>
+    </div>
   );
 }
+
+// ── Icons (inline SVG, no deps) ───────────────────────────────────────────────
+const TabIcon = () => (
+  <svg width="17" height="17" viewBox="0 0 17 17" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <rect x="1.5" y="1.5" width="6" height="6" rx="1.5"/><rect x="9.5" y="1.5" width="6" height="6" rx="1.5"/>
+    <rect x="1.5" y="9.5" width="6" height="6" rx="1.5"/><rect x="9.5" y="9.5" width="6" height="6" rx="1.5"/>
+  </svg>
+);
+const RefreshIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <path d="M12.5 7.5A5 5 0 1 1 7.5 2.5"/><path d="M12.5 2.5v3h-3"/>
+  </svg>
+);
+const SettingsIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <circle cx="7.5" cy="7.5" r="2"/><path d="M7.5 1v1.5M7.5 12.5V14M1 7.5h1.5M12.5 7.5H14M2.9 2.9l1 1M11.1 11.1l1 1M2.9 12.1l1-1M11.1 3.9l1-1"/>
+  </svg>
+);
+const CopyIcon = () => (
+  <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+    <rect x="1" y="4" width="8" height="8" rx="1.5"/><path d="M4.5 4V2.5A1.5 1.5 0 0 1 6 1h5a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 11 11H9.5"/>
+  </svg>
+);
 
 createRoot(document.getElementById('root')).render(<Popup />);

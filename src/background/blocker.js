@@ -1,13 +1,10 @@
 import { getSettings, getTempAllows, purgeTempAllows } from '../shared/storage.js';
 
-const BLOCKED_PAGE = chrome.runtime.getURL('src/blocked/blocked.html');
+// blocked.html lives in public/ so Vite copies it to dist/ root
+const BLOCKED_PAGE = chrome.runtime.getURL('blocked.html');
 
-/**
- * Check if a navigation URL should be blocked.
- * Returns true if blocking is active AND the domain is on the blocklist
- * AND there's no active temporary allow.
- */
 export async function shouldBlock(url) {
+  if (!url || !url.startsWith('http')) return false;
   const settings = await getSettings();
   if (!settings.blockingEnabled || !settings.blocklist.length) return false;
 
@@ -17,9 +14,8 @@ export async function shouldBlock(url) {
   try {
     const hostname = new URL(url).hostname.replace(/^www\./, '');
     if (tempAllows[hostname]) return false;
-
     return settings.blocklist.some(entry => {
-      const clean = entry.replace(/^www\./, '');
+      const clean = entry.replace(/^www\./, '').trim();
       return hostname === clean || hostname.endsWith(`.${clean}`);
     });
   } catch {
@@ -27,31 +23,47 @@ export async function shouldBlock(url) {
   }
 }
 
-/**
- * Rebuild the declarativeNetRequest dynamic rules from the current blocklist.
- * Called whenever the blocklist changes in settings.
- */
+// webNavigation-based blocking — fires before the page loads, reliable on all domains
+export function setupBlockingListener() {
+  chrome.webNavigation.onBeforeNavigate.addListener(async ({ tabId, url, frameId }) => {
+    if (frameId !== 0) return; // main frame only
+    if (!url || !url.startsWith('http')) return;
+    if (url.startsWith(chrome.runtime.getURL(''))) return; // don't block our own pages
+
+    const blocked = await shouldBlock(url);
+    if (blocked) {
+      const site = new URL(url).hostname.replace(/^www\./, '');
+      chrome.tabs.update(tabId, {
+        url: `${BLOCKED_PAGE}?site=${encodeURIComponent(site)}`
+      });
+    }
+  });
+}
+
+// Also keep declarativeNetRequest as a secondary layer (belt and suspenders)
 export async function rebuildBlockRules() {
-  const settings = await getSettings();
+  try {
+    const settings = await getSettings();
+    const existing = await chrome.declarativeNetRequest.getDynamicRules();
+    const removeIds = existing.map(r => r.id);
 
-  // Remove all existing dynamic rules
-  const existing = await chrome.declarativeNetRequest.getDynamicRules();
-  const removeIds = existing.map(r => r.id);
+    const addRules = settings.blockingEnabled
+      ? settings.blocklist.map((domain, i) => ({
+          id: i + 1,
+          priority: 1,
+          action: {
+            type: 'redirect',
+            redirect: { url: `${BLOCKED_PAGE}?site=${encodeURIComponent(domain.trim())}` },
+          },
+          condition: {
+            urlFilter: `||${domain.trim()}^`,
+            resourceTypes: ['main_frame'],
+          },
+        }))
+      : [];
 
-  const addRules = settings.blockingEnabled
-    ? settings.blocklist.map((domain, i) => ({
-        id: i + 1,
-        priority: 1,
-        action: {
-          type: 'redirect',
-          redirect: { url: `${BLOCKED_PAGE}?site=${encodeURIComponent(domain)}` },
-        },
-        condition: {
-          urlFilter: `||${domain}^`,
-          resourceTypes: ['main_frame'],
-        },
-      }))
-    : [];
-
-  await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: removeIds, addRules });
+    await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: removeIds, addRules });
+  } catch (err) {
+    console.error('rebuildBlockRules error:', err);
+  }
 }

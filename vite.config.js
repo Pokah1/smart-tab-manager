@@ -5,40 +5,41 @@ import { copyFileSync, mkdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
-// Plugin that copies manifest.json + icons into dist after every build
+
 function copyExtensionFiles() {
   return {
     name: 'copy-extension-files',
     closeBundle() {
-      // manifest.json
+      // manifest.json must be at dist root
       copyFileSync('manifest.json', 'dist/manifest.json');
 
       // icons
       mkdirSync('dist/public/icons', { recursive: true });
-      ['icon16.png', 'icon48.png', 'icon128.png'].forEach(f => {
+      for (const f of ['icon16.png', 'icon48.png', 'icon128.png']) {
         copyFileSync(`public/icons/${f}`, `dist/public/icons/${f}`);
-      });
+      }
 
-      // blocked page static assets
+      // blocked.html — lives in public/, Vite already copies it BUT
+      // we also ensure the static rules.json is there
       mkdirSync('dist/src/blocked', { recursive: true });
       copyFileSync('src/blocked/rules.json', 'dist/src/blocked/rules.json');
 
-      console.log('Extension files copied to dist/');
+      console.log('[copy-extension-files] manifest.json + icons + rules.json copied to dist/');
     },
   };
 }
 
 export default defineConfig({
   plugins: [react(), copyExtensionFiles()],
+  publicDir: 'public', // Vite copies public/ → dist/ automatically (blocked.html ends up at dist/blocked.html)
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        popup:             resolve(__dirname, 'src/popup/popup.html'),
-        options:           resolve(__dirname, 'src/options/options.html'),
-        blocked:           resolve(__dirname, 'src/blocked/blocked.html'),
-        'service-worker':  resolve(__dirname, 'src/background/service-worker.js'),
+        popup:            resolve(__dirname, 'src/popup/popup.html'),
+        options:          resolve(__dirname, 'src/options/options.html'),
+        'service-worker': resolve(__dirname, 'src/background/service-worker.js'),
       },
       output: {
         entryFileNames: (chunk) => {
